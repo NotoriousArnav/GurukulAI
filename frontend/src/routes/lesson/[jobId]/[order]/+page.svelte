@@ -7,10 +7,15 @@
 	import { downloadLessonDocx, downloadLessonMarkdown, openLessonPrint } from '#lib/export';
 	import { extractChapters, renderInlineMarkdown, renderMarkdown, stripLeadingTitle } from '#lib/markdown';
 	import {
+		askDoubt,
+		generateLessonPodcast,
 		getPlannerJob,
+		listDoubtMessages,
 		submitQuizAttempt,
 		updateLessonProgress,
+		type DoubtMessage,
 		type Lesson,
+		type LessonPodcast,
 		type PlannerJobDetail,
 		type QuizAttempt,
 		type QuizSet
@@ -66,6 +71,43 @@
 	);
 	const chapters = $derived(lesson ? extractChapters(lesson.markdown) : []);
 
+	let podcast = $state<LessonPodcast | null>(null);
+	let podcastStarting = $state(false);
+	let podcastError = $state('');
+	let podcastPolling = $state(false);
+	let podcastEtaLeft = $state<number | null>(null);
+
+	const podcastStatus = $derived((podcast?.status ?? '').toUpperCase());
+	const podcastPending = $derived(podcastStatus === 'QUEUED' || podcastStatus === 'PROCESSING');
+	const podcastReady = $derived(
+		podcastStatus === 'COMPLETED' && podcast?.audioUrl ? podcast : null
+	);
+	const podcastEtaTotal = 115; // rough full-run estimate; kept in sync with the planner
+	const podcastStageIndex = $derived(
+		podcast?.stage === 'synthesizing_audio' ? 1 : podcast?.stage === 'uploading_audio' ? 2 : 0
+	);
+	const podcastPercent = $derived(
+		podcastEtaLeft == null
+			? null
+			: Math.min(95, Math.max(6, Math.round((1 - podcastEtaLeft / podcastEtaTotal) * 100)))
+	);
+	const podcastSteps = [
+		{ label: 'Two-host script' },
+		{ label: 'Gemini TTS voices' },
+		{ label: 'Save to library' }
+	];
+
+	function formatDuration(seconds: number): string {
+		const mins = Math.floor(Math.max(0, seconds) / 60);
+		const secs = Math.floor(Math.max(0, seconds) % 60);
+		return `${mins}:${secs.toString().padStart(2, '0')}`;
+	}
+
+	function formatEta(seconds: number): string {
+		if (seconds >= 90) return `~${Math.round(seconds / 60)} min`;
+		return `${seconds}s`;
+	}
+
 	let quizOpen = $state(false);
 	let quizSet = $state<QuizSet | null>(null);
 	let answers = $state<number[]>([]);
@@ -77,6 +119,25 @@
 	let downloadOpen = $state(false);
 	let exporting = $state(false);
 
+	const teacherName = $derived(detail?.job.options.teacher?.trim() || 'Prof. Aarav');
+	const speechSupported =
+		typeof window !== 'undefined' &&
+		Boolean(
+			(window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
+				(window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
+		);
+
+	let doubts = $state<DoubtMessage[]>([]);
+	let doubtQuestion = $state('');
+	let doubtLoading = $state(false);
+	let doubtLoadingHistory = $state(true);
+	let doubtError = $state('');
+	let doubtListening = $state(false);
+	let doubtMaximized = $state(false);
+	let doubtThreadEl = $state<HTMLElement | null>(null);
+	let doubtModalThreadEl = $state<HTMLElement | null>(null);
+	let doubtRecognition: { stop: () => void } | null = null;
+
 	function onWindowClick(event: MouseEvent) {
 		if (!downloadOpen) return;
 		const target = event.target as HTMLElement | null;
@@ -84,7 +145,12 @@
 	}
 
 	function onWindowKeydown(event: KeyboardEvent) {
-		if (event.key === 'Escape' && downloadOpen) downloadOpen = false;
+		if (event.key !== 'Escape') return;
+		if (doubtMaximized) {
+			doubtMaximized = false;
+		} else if (downloadOpen) {
+			downloadOpen = false;
+		}
 	}
 
 	function saveMarkdown() {
@@ -131,12 +197,197 @@
 			if (!completed) {
 				await updateLessonProgress(jobId, order, 'IN_PROGRESS', 0, 0);
 			}
+			podcast = target.podcast ?? null;
 			error = '';
+			void loadDoubts();
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Could not load this lesson';
 		} finally {
 			loading = false;
 		}
+	}
+
+	function scrollDoubtThreads() {
+		for (const el of [doubtThreadEl, doubtModalThreadEl]) {
+			if (el) el.scrollTop = el.scrollHeight;
+		}
+	}
+
+	function doubtHtml(msg: DoubtMessage): string {
+		if (msg.role === 'assistant') {
+			// Full markdown (headings, lists, tables) with KaTeX for tutor replies.
+			return renderMarkdown(msg.content);
+		}
+		return msg.content
+			.split(/\n{2,}/)
+			.map(
+				(part) =>
+					`<p>${part
+						.trim()
+						.split('\n')
+						.map((line) => renderInlineMarkdown(line))
+						.filter(Boolean)
+						.join('<br />')}</p>`
+			)
+			.join('');
+	}
+
+	function openDoubtModal() {
+		doubtMaximized = true;
+		void tick().then(scrollDoubtThreads);
+	}
+
+	function closeDoubtModal() {
+		doubtMaximized = false;
+	}
+
+	async function loadDoubts() {
+		try {
+			doubtLoadingHistory = true;
+			doubts = await listDoubtMessages(jobId, order);
+		} catch {
+			doubts = [];
+		} finally {
+			doubtLoadingHistory = false;
+			await tick();
+			scrollDoubtThreads();
+		}
+	}
+
+	async function submitDoubt() {
+		const question = doubtQuestion.trim();
+		if (!question || doubtLoading) return;
+		doubtLoading = true;
+		doubtError = '';
+
+		const pendingId = `pending-${Date.now()}`;
+		doubts = [
+			...doubts,
+			{
+				id: pendingId,
+				jobId,
+				lessonOrder: order,
+				role: 'user',
+				content: question,
+				createdAt: new Date().toISOString()
+			}
+		];
+		doubtQuestion = '';
+		await tick();
+		scrollDoubtThreads();
+
+		try {
+			const exchange = await askDoubt(jobId, order, question);
+			doubts = [...doubts.filter((msg) => msg.id !== pendingId), exchange.question, exchange.answer];
+		} catch (err) {
+			doubtError = err instanceof Error ? err.message : 'Could not ask the tutor';
+			doubts = doubts.filter((msg) => msg.id !== pendingId);
+			doubtQuestion = question;
+		} finally {
+			doubtLoading = false;
+			await tick();
+			scrollDoubtThreads();
+		}
+	}
+
+	function stopDoubtListening() {
+		doubtRecognition?.stop();
+		doubtRecognition = null;
+		doubtListening = false;
+	}
+
+	async function startPodcast() {
+		if (podcastStarting) return;
+		podcastStarting = true;
+		podcastError = '';
+		try {
+			podcast = await generateLessonPodcast(jobId, order);
+		} catch (err) {
+			podcastError = err instanceof Error ? err.message : 'Could not start podcast generation';
+		} finally {
+			podcastStarting = false;
+		}
+	}
+
+	async function refreshPodcast() {
+		if (podcastPolling) return;
+		podcastPolling = true;
+		try {
+			const fresh = await getPlannerJob(jobId);
+			if (!fresh) return;
+			detail = fresh;
+			podcast = fresh.lessons.find((item) => item.order === order)?.podcast ?? null;
+		} catch {
+			// transient poll failure; try again on the next tick
+		} finally {
+			podcastPolling = false;
+		}
+	}
+
+	$effect(() => {
+		if (!podcastPending) return;
+		const timer = setInterval(() => {
+			void refreshPodcast();
+		}, 2500);
+		return () => clearInterval(timer);
+	});
+
+	// Live ETA countdown; re-seeds from the API ETA whenever a poll returns.
+	$effect(() => {
+		if (!podcastPending) {
+			podcastEtaLeft = null;
+			return;
+		}
+		let left = podcast?.etaSeconds ?? null;
+		podcastEtaLeft = left;
+		if (left == null) return;
+		const timer = setInterval(() => {
+			left = Math.max(0, (left ?? 0) - 1);
+			podcastEtaLeft = left;
+		}, 1000);
+		return () => clearInterval(timer);
+	});
+
+	function toggleDoubtMic() {
+		if (doubtListening) {
+			stopDoubtListening();
+			return;
+		}
+		const win = window as unknown as {
+			SpeechRecognition?: new () => unknown;
+			webkitSpeechRecognition?: new () => unknown;
+		};
+		const Recognition = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+		if (!Recognition) return;
+
+		type RecognitionLike = {
+			lang: string;
+			interimResults: boolean;
+			maxAlternatives: number;
+			onresult: ((event: unknown) => void) | null;
+			onend: (() => void) | null;
+			onerror: (() => void) | null;
+			start: () => void;
+			stop: () => void;
+		};
+		const instance = new Recognition() as RecognitionLike;
+		instance.lang = 'en-IN';
+		instance.interimResults = false;
+		instance.maxAlternatives = 1;
+		instance.onresult = (event: unknown) => {
+			const results = (event as { results?: { 0?: { 0?: { transcript?: string } } } }).results;
+			const text = results?.[0]?.[0]?.transcript ?? '';
+			if (text) doubtQuestion = text;
+		};
+		instance.onend = () => {
+			doubtListening = false;
+		};
+		instance.onerror = () => {
+			doubtListening = false;
+		};
+		doubtRecognition = instance;
+		doubtListening = true;
+		instance.start();
 	}
 
 	function elapsedSeconds(): number {
@@ -247,6 +498,7 @@
 		}
 		load();
 		return () => {
+			stopDoubtListening();
 			if (!completed) {
 				void updateLessonProgress(jobId, order, 'IN_PROGRESS', elapsedSeconds(), 0);
 			}
@@ -259,6 +511,78 @@
 </svelte:head>
 
 <svelte:window onclick={onWindowClick} onkeydown={onWindowKeydown} />
+
+{#snippet doubtMessages()}
+	{#each doubts as msg (msg.id)}
+		<div class="doubt-msg" class:is-user={msg.role === 'user'}>
+			<div class="doubt-bubble">
+				{@html doubtHtml(msg)}
+			</div>
+		</div>
+	{/each}
+	{#if doubtLoading}
+		<div class="doubt-msg">
+			<div class="doubt-bubble doubt-typing" aria-label="Tutor is typing">
+				<span></span><span></span><span></span>
+			</div>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet doubtPanel(maximized: boolean)}
+	{#if doubtLoadingHistory}
+		<p class="wf-small muted">Loading your doubts…</p>
+	{:else if !doubts.length}
+		<p class="wf-small muted">No doubts yet — ask your first question below.</p>
+	{:else if maximized}
+		<div class="doubt-thread is-modal" bind:this={doubtModalThreadEl}>
+			{@render doubtMessages()}
+		</div>
+	{:else}
+		<div class="doubt-thread" bind:this={doubtThreadEl}>
+			{@render doubtMessages()}
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet doubtComposer()}
+	{#if doubtError}
+		<p class="wf-error doubt-error">{doubtError}</p>
+	{/if}
+	<form
+		class="doubt-input-row"
+		onsubmit={(event) => {
+			event.preventDefault();
+			void submitDoubt();
+		}}
+	>
+		<input
+			class="doubt-input"
+			type="text"
+			bind:value={doubtQuestion}
+			maxlength={1000}
+			placeholder="Ask in Hindi, Hinglish, or English…"
+			aria-label={`Ask ${teacherName} a doubt`}
+			disabled={doubtLoading}
+		/>
+		{#if doubtQuestion.trim()}
+			<button
+				class="doubt-send"
+				type="submit"
+				aria-label="Send doubt"
+				disabled={doubtLoading}
+			>➤</button>
+		{:else if speechSupported}
+			<button
+				class="doubt-send"
+				class:is-listening={doubtListening}
+				type="button"
+				aria-label={doubtListening ? 'Stop recording' : 'Record your question'}
+				onclick={toggleDoubtMic}
+			>🎙</button>
+		{/if}
+	</form>
+{/snippet}
 
 <AppShell active="library">
 	{#if loading}
@@ -347,7 +671,7 @@
 							onclick={() => selectTab(tab.id)}
 						>
 							{tab.label}
-							{#if tab.id !== 'notes'}
+							{#if tab.id === 'video'}
 								<span class="tab-badge">Soon</span>
 							{/if}
 						</button>
@@ -367,36 +691,150 @@
 
 				<div
 					id="panel-podcast"
-					class="tab-panel placeholder"
+					class="tab-panel podcast-panel"
 					role="tabpanel"
 					aria-labelledby="tab-podcast"
 					tabindex="-1"
 					hidden={activeTab !== 'podcast'}
 				>
-					<div class="placeholder-head">
-						<h2 class="wf-section-title">Lesson podcast</h2>
-						<p class="wf-small">
-							A two-host conversation built from this lesson and narrated with Gemini TTS.
-						</p>
-					</div>
-					<div class="pseudo-player">
-						<span class="pseudo-play" aria-hidden="true">▶</span>
-						<div class="wave" aria-hidden="true">
-							{#each waveBars as height, index (index)}
-								<span style={`height: ${height}%`}></span>
-							{/each}
+					{#if podcastReady}
+						<div class="placeholder-head">
+							<h2 class="wf-section-title">Lesson podcast</h2>
+							<p class="wf-small">A two-host conversation built from this lesson.</p>
 						</div>
-						<span class="pseudo-time">{lesson.durationMinutes}:00</span>
-					</div>
-					<div class="placeholder-meta">
-						<span class="wf-chip">2 hosts</span>
-						<span class="wf-chip">{lesson.durationMinutes} min</span>
-						<span class="wf-chip">{detail.job.options.language}</span>
-					</div>
-					<p class="wf-small muted">
-						Podcast generation arrives with the media pipeline. This tab is the permanent home for
-						the episode, transcript and player.
-					</p>
+						<audio
+							class="podcast-audio"
+							controls
+							preload="metadata"
+							src={podcastReady.audioUrl}
+							onerror={() =>
+								(podcastError =
+									'The audio link expired. Regenerate or reload the page to get a fresh one.')}
+						></audio>
+						<div class="placeholder-meta">
+							<span class="wf-chip">2 hosts</span>
+							{#if podcastReady.durationSeconds}
+								<span class="wf-chip">{formatDuration(podcastReady.durationSeconds)}</span>
+							{/if}
+							<span class="wf-chip">{detail.job.options.language}</span>
+							<button
+								class="wf-btn wf-btn-ghost podcast-regen"
+								type="button"
+								disabled={podcastStarting || podcastPending}
+								onclick={startPodcast}
+							>
+								{podcastStarting ? 'Regenerating…' : 'Regenerate'}
+							</button>
+						</div>
+						{#if podcastReady.transcript?.length}
+							<details class="podcast-transcript">
+								<summary>Transcript · {podcastReady.transcript.length} turns</summary>
+								<ol>
+									{#each podcastReady.transcript as turn, index (index)}
+										<li>
+											<span class="podcast-speaker" class:is-student={turn.speaker !== 'Teacher'}>
+												{turn.speaker}
+											</span>
+											<p>{turn.text}</p>
+										</li>
+									{/each}
+								</ol>
+							</details>
+						{/if}
+					{:else if podcastPending}
+						<div class="placeholder-head">
+							<h2 class="wf-section-title">Building your podcast…</h2>
+							<p class="wf-small">
+								{podcast?.stageDetail || 'Writing the two-host script'}
+							</p>
+						</div>
+						<div class="podcast-waiting" role="status" aria-live="polite">
+							<span class="podcast-spinner" aria-hidden="true"></span>
+							<div class="podcast-waiting-copy">
+								<p class="podcast-waiting-title">
+									{podcastStatus === 'QUEUED'
+										? 'Waiting for the podcast worker…'
+										: 'Generating your podcast…'}
+								</p>
+								{#if podcastEtaLeft != null}
+									<p class="podcast-waiting-eta">
+										About {formatEta(podcastEtaLeft)} needed
+									</p>
+								{:else}
+									<p class="podcast-waiting-eta">Estimating time…</p>
+								{/if}
+							</div>
+						</div>
+						{#if podcastPercent != null}
+							<div
+								class="podcast-progress"
+								role="progressbar"
+								aria-label="Podcast generation progress"
+								aria-valuemin="0"
+								aria-valuemax="100"
+								aria-valuenow={podcastPercent}
+							>
+								<span style={`width: ${podcastPercent}%`}></span>
+							</div>
+						{/if}
+						<ol class="podcast-steps" aria-label="Podcast generation steps">
+							{#each podcastSteps as step, index (step.label)}
+								<li class:is-active={index === podcastStageIndex} class:is-done={index < podcastStageIndex}>
+									<span class="step-dot" aria-hidden="true">
+										{index < podcastStageIndex ? '✓' : index + 1}
+									</span>
+									{step.label}
+								</li>
+							{/each}
+						</ol>
+						<p class="wf-small muted">
+							You can read the lesson while we finish — this tab updates itself every few seconds.
+						</p>
+					{:else if podcastStatus === 'FAILED'}
+						<div class="placeholder-head">
+							<h2 class="wf-section-title">Podcast could not be generated</h2>
+							<p class="wf-small">{podcast?.error || 'Something went wrong while building this episode.'}</p>
+						</div>
+						<button
+							class="wf-btn wf-btn-primary"
+							type="button"
+							disabled={podcastStarting}
+							onclick={startPodcast}
+						>
+							{podcastStarting ? 'Retrying…' : 'Try again'}
+						</button>
+					{:else}
+						<div class="placeholder-head">
+							<h2 class="wf-section-title">Lesson podcast</h2>
+							<p class="wf-small">
+								Turn this lesson into a two-host podcast episode narrated with Gemini TTS.
+							</p>
+						</div>
+						<div class="pseudo-player">
+							<span class="pseudo-play" aria-hidden="true">▶</span>
+							<div class="wave" aria-hidden="true">
+								{#each waveBars as height, index (index)}
+									<span style={`height: ${height}%`}></span>
+								{/each}
+							</div>
+							<span class="pseudo-time">~{lesson.durationMinutes} min</span>
+						</div>
+						<div class="placeholder-meta">
+							<span class="wf-chip">2 hosts</span>
+							<span class="wf-chip">{detail.job.options.language}</span>
+						</div>
+						{#if podcastError}
+							<p class="wf-error">{podcastError}</p>
+						{/if}
+						<button
+							class="wf-btn wf-btn-primary podcast-cta"
+							type="button"
+							disabled={podcastStarting}
+							onclick={startPodcast}
+						>
+							{podcastStarting ? 'Generating…' : 'Generate podcast'}
+						</button>
+					{/if}
 				</div>
 
 				<div
@@ -513,18 +951,61 @@
 					{/if}
 				</section>
 
-				<section class="wf-card">
-					<h2 class="wf-section-title">Ask a doubt</h2>
-					<p class="wf-small">
-						Doubt clearing will connect to your AI tutor in the next milestone. For now, note the question
-						you want to revisit.
-					</p>
-					<textarea class="wf-textarea doubt" placeholder="What part of this lesson is still unclear?"></textarea>
+				<section class="wf-card doubt-card">
+					<div class="doubt-head">
+						<div>
+							<h2 class="wf-section-title">Ask {teacherName} a doubt</h2>
+							<p class="wf-small">Ask in Hindi, Hinglish, or English…</p>
+						</div>
+						<button
+							class="doubt-maximize"
+							type="button"
+							aria-label="Expand chat into a full window"
+							title="Expand chat"
+							onclick={openDoubtModal}
+						>⤢</button>
+					</div>
+					{@render doubtPanel(false)}
+					{@render doubtComposer()}
 				</section>
 			</aside>
 		</div>
 	{/if}
 </AppShell>
+
+{#if doubtMaximized}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div
+		class="wf-backdrop"
+		role="presentation"
+		onclick={(event) => {
+			if (event.target === event.currentTarget) closeDoubtModal();
+		}}
+	>
+		<div
+			class="quiz-modal doubt-modal"
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="doubt-modal-title"
+			tabindex="-1"
+		>
+			<div class="quiz-modal-head">
+				<div>
+					<p class="wf-eyebrow">Doubt clearing</p>
+					<h2 id="doubt-modal-title" class="wf-modal-title">Ask {teacherName} a doubt</h2>
+				</div>
+				<button class="close" type="button" aria-label="Close chat" onclick={closeDoubtModal}>×</button>
+			</div>
+			<p class="wf-small muted doubt-modal-hint">
+				Ask in Hindi, Hinglish, or English… Formulas render with KaTeX.
+			</p>
+			<div class="doubt-modal-body">
+				{@render doubtPanel(true)}
+				{@render doubtComposer()}
+			</div>
+		</div>
+	</div>
+{/if}
 
 {#if quizOpen && quizSet}
 	<div class="wf-backdrop" role="presentation">
@@ -820,6 +1301,160 @@
 		display: flex;
 		gap: 8px;
 		flex-wrap: wrap;
+		align-items: center;
+	}
+	.podcast-panel {
+		display: flex;
+		flex-direction: column;
+		gap: 14px;
+	}
+	.podcast-audio {
+		width: 100%;
+		border-radius: 12px;
+	}
+	.podcast-regen {
+		margin-left: auto;
+	}
+	.podcast-waiting {
+		display: flex;
+		align-items: center;
+		gap: 14px;
+		padding: 14px 16px;
+		border: 1px solid var(--border);
+		border-radius: 14px;
+		background: var(--bg-surface-2);
+	}
+	.podcast-spinner {
+		width: 26px;
+		height: 26px;
+		flex: 0 0 auto;
+		border-radius: 50%;
+		border: 3px solid var(--border);
+		border-top-color: var(--accent, var(--text-muted));
+		animation: podcast-spin 0.9s linear infinite;
+	}
+	@keyframes podcast-spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	.podcast-waiting-copy {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+	}
+	.podcast-waiting-title {
+		margin: 0;
+		font-size: 14px;
+		font-weight: 700;
+	}
+	.podcast-waiting-eta {
+		margin: 0;
+		font-size: 12.5px;
+		color: var(--text-subtle);
+		font-variant-numeric: tabular-nums;
+	}
+	.podcast-progress {
+		height: 8px;
+		border-radius: 999px;
+		background: var(--bg-surface-2);
+		border: 1px solid var(--border);
+		overflow: hidden;
+	}
+	.podcast-progress span {
+		display: block;
+		height: 100%;
+		border-radius: 999px;
+		background: var(--accent, var(--text-muted));
+		transition: width 0.6s ease;
+	}
+	.podcast-steps {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		gap: 18px;
+		flex-wrap: wrap;
+	}
+	.podcast-steps li {
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		font-size: 12.5px;
+		color: var(--text-subtle);
+	}
+	.podcast-steps li.is-active {
+		color: inherit;
+		font-weight: 700;
+	}
+	.podcast-steps li.is-done {
+		color: var(--text-muted);
+	}
+	.step-dot {
+		width: 20px;
+		height: 20px;
+		flex: 0 0 auto;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 50%;
+		border: 1px solid var(--border);
+		background: var(--bg-surface-2);
+		font-size: 10.5px;
+		font-weight: 800;
+	}
+	.podcast-steps li.is-active .step-dot {
+		border-color: var(--accent, var(--text-muted));
+		color: var(--accent, inherit);
+	}
+	.podcast-steps li.is-done .step-dot {
+		background: var(--accent, var(--text-muted));
+		border-color: transparent;
+		color: var(--accent-contrast, #fff);
+	}
+	.podcast-transcript {
+		border: 1px solid var(--border);
+		border-radius: 14px;
+		background: var(--bg-surface-2);
+		padding: 4px 16px;
+	}
+	.podcast-transcript summary {
+		cursor: pointer;
+		font-size: 13px;
+		font-weight: 700;
+		padding: 8px 0;
+	}
+	.podcast-transcript ol {
+		margin: 0;
+		padding: 4px 0 12px;
+		list-style: none;
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.podcast-transcript li {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.podcast-speaker {
+		font-size: 11px;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--text-subtle);
+	}
+	.podcast-speaker.is-student {
+		color: var(--accent, var(--text-subtle));
+	}
+	.podcast-transcript p {
+		margin: 0;
+		font-size: 13.5px;
+		line-height: 1.55;
+	}
+	.podcast-cta {
+		align-self: flex-start;
 	}
 	.muted {
 		color: var(--text-subtle);
@@ -972,9 +1607,259 @@
 		font-size: 13px;
 		font-weight: 700;
 	}
-	.doubt {
-		margin-top: 12px;
-		min-height: 78px;
+	.doubt-card {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.doubt-head {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.doubt-maximize {
+		width: 30px;
+		height: 30px;
+		flex: 0 0 auto;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 9px;
+		border: 1px solid var(--border);
+		background: var(--bg-surface-2);
+		color: var(--text-subtle);
+		font-size: 14px;
+		cursor: pointer;
+	}
+	.doubt-maximize:hover {
+		color: inherit;
+		background: var(--bg-surface-3, var(--bg-surface-2));
+	}
+	.doubt-modal {
+		max-width: 880px;
+		height: min(86vh, 760px);
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.doubt-modal-hint {
+		margin: -6px 0 0;
+	}
+	.doubt-modal-body {
+		flex: 1;
+		min-height: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.doubt-thread.is-modal {
+		max-height: none;
+		flex: 1;
+		min-height: 0;
+	}
+	.doubt-thread {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		max-height: 300px;
+		overflow-y: auto;
+		padding: 4px 2px;
+	}
+	.doubt-msg {
+		display: flex;
+	}
+	.doubt-msg.is-user {
+		justify-content: flex-end;
+	}
+	.doubt-bubble {
+		max-width: 92%;
+		padding: 9px 12px;
+		border-radius: 14px;
+		font-size: 13.5px;
+		line-height: 1.5;
+		background: var(--bg-surface-2);
+		border: 1px solid var(--border);
+		overflow-wrap: anywhere;
+	}
+	.doubt-msg.is-user .doubt-bubble {
+		background: var(--accent, var(--bg-surface-2));
+		color: var(--accent-contrast, inherit);
+		border-color: transparent;
+		border-bottom-right-radius: 4px;
+	}
+	.doubt-msg:not(.is-user) .doubt-bubble {
+		border-bottom-left-radius: 4px;
+	}
+	.doubt-bubble :global(p) {
+		margin: 0 0 6px;
+	}
+	.doubt-bubble :global(p:last-child) {
+		margin-bottom: 0;
+	}
+	/* Tutor replies arrive as full markdown — scale lesson-level typography down to bubble size. */
+	.doubt-bubble :global(h1),
+	.doubt-bubble :global(h2),
+	.doubt-bubble :global(h3),
+	.doubt-bubble :global(h4) {
+		font-size: 14.5px;
+		font-weight: 700;
+		margin: 10px 0 4px;
+		line-height: 1.35;
+	}
+	.doubt-bubble :global(h1:first-child),
+	.doubt-bubble :global(h2:first-child),
+	.doubt-bubble :global(h3:first-child) {
+		margin-top: 0;
+	}
+	.doubt-bubble :global(ul),
+	.doubt-bubble :global(ol) {
+		margin: 4px 0 8px;
+		padding-left: 20px;
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.doubt-bubble :global(li) {
+		font-size: 13.5px;
+	}
+	.doubt-bubble :global(strong) {
+		font-weight: 700;
+	}
+	.doubt-bubble :global(code) {
+		font-size: 12.5px;
+		padding: 1px 5px;
+		border-radius: 6px;
+		background: var(--bg-surface-3, rgba(127, 127, 127, 0.14));
+	}
+	.doubt-bubble :global(pre) {
+		margin: 6px 0;
+		padding: 10px 12px;
+		border-radius: 10px;
+		background: var(--bg-surface-3, rgba(127, 127, 127, 0.14));
+		overflow-x: auto;
+	}
+	.doubt-bubble :global(pre code) {
+		background: none;
+		padding: 0;
+	}
+	.doubt-bubble :global(blockquote) {
+		margin: 6px 0;
+		padding: 2px 0 2px 10px;
+		border-left: 3px solid var(--border-strong, var(--border));
+		color: var(--text-subtle);
+	}
+	.doubt-bubble :global(table) {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 12.5px;
+		margin: 6px 0;
+	}
+	.doubt-bubble :global(th),
+	.doubt-bubble :global(td) {
+		border: 1px solid var(--border);
+		padding: 4px 8px;
+		text-align: left;
+	}
+	.doubt-bubble :global(.katex) {
+		font-size: 1.02em;
+	}
+	.doubt-bubble :global(.wf-math-block) {
+		margin: 8px 0;
+		padding: 8px 12px;
+	}
+	.doubt-bubble :global(.katex-display) {
+		margin: 8px 0;
+		overflow-x: auto;
+		overflow-y: hidden;
+		padding: 2px 0;
+	}
+	.doubt-typing {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 12px 14px;
+	}
+	.doubt-typing span {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: currentColor;
+		opacity: 0.4;
+		animation: doubt-blink 1.2s infinite ease-in-out;
+	}
+	.doubt-typing span:nth-child(2) {
+		animation-delay: 0.15s;
+	}
+	.doubt-typing span:nth-child(3) {
+		animation-delay: 0.3s;
+	}
+	@keyframes doubt-blink {
+		0%,
+		80%,
+		100% {
+			opacity: 0.25;
+			transform: translateY(0);
+		}
+		40% {
+			opacity: 1;
+			transform: translateY(-2px);
+		}
+	}
+	.doubt-error {
+		margin: 0;
+		font-size: 12.5px;
+	}
+	.doubt-input-row {
+		display: flex;
+		gap: 8px;
+	}
+	.doubt-input {
+		flex: 1;
+		min-width: 0;
+		padding: 10px 12px;
+		border-radius: 12px;
+		border: 1px solid var(--border);
+		background: var(--bg-surface-2);
+		color: inherit;
+		font-size: 13.5px;
+	}
+	.doubt-input:focus {
+		outline: 2px solid var(--accent, var(--border));
+		outline-offset: 1px;
+	}
+	.doubt-send {
+		width: 40px;
+		height: 40px;
+		flex: 0 0 auto;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		border-radius: 12px;
+		border: 1px solid var(--border);
+		background: var(--bg-surface-2);
+		color: inherit;
+		font-size: 15px;
+		cursor: pointer;
+	}
+	.doubt-send:hover:not(:disabled) {
+		background: var(--bg-surface-3, var(--bg-surface-2));
+	}
+	.doubt-send:disabled {
+		opacity: 0.6;
+		cursor: default;
+	}
+	.doubt-send.is-listening {
+		animation: doubt-pulse 1.2s infinite;
+	}
+	@keyframes doubt-pulse {
+		0%,
+		100% {
+			box-shadow: 0 0 0 0 var(--accent, var(--border));
+		}
+		50% {
+			box-shadow: 0 0 0 6px transparent;
+		}
 	}
 	.quiz-modal {
 		width: 100%;

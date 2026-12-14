@@ -60,6 +60,17 @@ class Settings(BaseSettings):
     image_max_bytes: int = 8 * 1024 * 1024
     images_user_agent: Optional[str] = None
 
+    # Lesson podcasts (Gemini multi-speaker TTS, on-demand per lesson)
+    podcast_enabled: bool = True
+    podcast_tts_model: str = "gemini-2.5-flash-preview-tts"
+    podcast_voice_a: str = "Puck"
+    podcast_voice_b: str = "Kore"
+    podcast_script_min_turns: int = 8
+    podcast_script_max_turns: int = 24
+    podcast_context_max_chars: int = 12_000
+    podcast_tts_timeout_seconds: float = 240.0
+    podcast_audio_kbps: int = 64
+
     # Provider keys (used now/later by planner or other service flows)
     groq_api_key: Optional[str] = None
     google_api_key: Optional[str] = None

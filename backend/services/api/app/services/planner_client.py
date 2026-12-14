@@ -113,3 +113,72 @@ async def get_job(authorization: str, job_id: str) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         raise PlannerServiceError("Planner service returned an invalid job response")
     return data
+
+
+async def ask_doubt(
+    authorization: str,
+    *,
+    job_id: str,
+    lesson_order: int,
+    question: str,
+    history: list[dict[str, Any]],
+) -> dict[str, Any]:
+    data = await _request(
+        "POST",
+        f"/jobs/{job_id}/lessons/{lesson_order}/doubts/ask",
+        authorization=authorization,
+        json_body={"question": question, "history": history},
+    )
+    if not isinstance(data, dict) or "answer" not in data:
+        raise PlannerServiceError("Planner service returned an invalid doubt response")
+    return data
+
+
+async def list_podcasts(authorization: str, job_id: str) -> list[dict[str, Any]]:
+    data = await _request(
+        "GET",
+        f"/jobs/{job_id}/podcasts",
+        authorization=authorization,
+        allow_not_found=True,
+    )
+    if data is None:
+        return []
+    if not isinstance(data, list):
+        raise PlannerServiceError("Planner service returned an invalid podcast list")
+    return data
+
+
+async def get_podcast(
+    authorization: str,
+    *,
+    job_id: str,
+    lesson_order: int,
+) -> dict[str, Any] | None:
+    data = await _request(
+        "GET",
+        f"/jobs/{job_id}/lessons/{lesson_order}/podcast",
+        authorization=authorization,
+        allow_not_found=True,
+    )
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise PlannerServiceError("Planner service returned an invalid podcast response")
+    return data
+
+
+async def request_podcast(
+    authorization: str,
+    *,
+    job_id: str,
+    lesson_order: int,
+) -> dict[str, Any]:
+    data = await _request(
+        "POST",
+        f"/jobs/{job_id}/lessons/{lesson_order}/podcast",
+        authorization=authorization,
+        json_body={},
+    )
+    if not isinstance(data, dict) or "status" not in data:
+        raise PlannerServiceError("Planner service returned an invalid podcast response")
+    return data
