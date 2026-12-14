@@ -46,9 +46,9 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.4
     quiz_sets_per_lesson: int = 3  # 3-5 recommended
     quiz_questions_per_call: int = 10  # generate each 30-question set in small chunks
-    max_materials_per_job: int = 3
+    max_materials_per_job: int = 25
     max_chars_per_material: int = 100_000
-    max_total_material_chars: int = 150_000
+    max_total_material_chars: int = 400_000
 
     # Lesson illustrations (Wikimedia Commons, mirrored to object storage)
     images_enabled: bool = True
