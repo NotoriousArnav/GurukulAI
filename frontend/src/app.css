@@ -1,3 +1,7 @@
+/* Tailwind utilities (no preflight) power the Svelte Bits CardSwap component. */
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
 /* Global base for GurukulAI (Figma: Plus Jakarta Sans) */
 :root {
 	--font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto,
@@ -552,4 +556,161 @@ html[data-theme='dark'] .wf-badge-completed {
 	border-left: 3px solid var(--accent);
 	background: var(--bg-surface-2);
 	border-radius: 0 10px 10px 0;
+}
+
+.wf-prose blockquote p {
+	margin: 0;
+}
+
+.wf-prose h4,
+.wf-prose h5,
+.wf-prose h6 {
+	color: var(--text);
+	margin: 18px 0 8px;
+	line-height: 1.35;
+	letter-spacing: -0.2px;
+}
+
+.wf-prose h4 {
+	font-size: 15px;
+}
+
+.wf-prose h5 {
+	font-size: 14px;
+}
+
+.wf-prose h6 {
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+}
+
+.wf-prose pre {
+	margin: 0 0 14px;
+	padding: 14px 16px;
+	background: var(--bg-muted);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	overflow-x: auto;
+}
+
+.wf-prose pre code {
+	background: none;
+	padding: 0;
+	font-size: 13px;
+	line-height: 1.6;
+	white-space: pre;
+}
+
+.wf-prose hr {
+	border: 0;
+	border-top: 1px solid var(--border);
+	margin: 22px 0;
+}
+
+.wf-prose table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 0 0 16px;
+	font-size: 14px;
+}
+
+.wf-prose th,
+.wf-prose td {
+	border: 1px solid var(--border);
+	padding: 8px 10px;
+	text-align: left;
+	vertical-align: top;
+}
+
+.wf-prose th {
+	background: var(--bg-surface-2);
+	color: var(--text);
+	font-weight: 600;
+}
+
+/* Figures and images sourced by the planner (Wikimedia Commons). */
+.wf-prose figure,
+.wf-figure {
+	margin: 20px 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	align-items: flex-start;
+}
+
+.wf-prose figure img,
+.wf-prose > img,
+.wf-inline-img {
+	max-width: 100%;
+	height: auto;
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--bg-surface-2);
+	display: block;
+}
+
+.wf-inline-img {
+	display: inline-block;
+	vertical-align: middle;
+	max-height: 160px;
+	border-radius: 10px;
+}
+
+.wf-prose figcaption {
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--text-subtle);
+}
+
+.wf-prose figcaption a {
+	color: var(--text-muted);
+	text-decoration: underline;
+}
+
+.wf-prose em.caption,
+.wf-prose p:has(> em:only-child) {
+	display: block;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--text-subtle);
+	margin: -6px 0 16px;
+}
+
+/* KaTeX (formulas). Display math scrolls instead of breaking the layout. */
+.wf-math {
+	white-space: normal;
+}
+
+.wf-prose .katex,
+.wf-inline-markdown .katex {
+	font-size: 1.02em;
+}
+
+.wf-math-block {
+	margin: 18px 0;
+	padding: 12px 16px;
+	background: var(--bg-surface-2);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	max-width: 100%;
+}
+
+.wf-math-block .katex-display {
+	margin: 0;
+	padding: 2px 0;
+}
+
+.wf-math-block .katex-display > .katex {
+	font-size: 1.08em;
+}
+
+@media (max-width: 900px) {
+	.wf-math-block {
+		padding: 10px 12px;
+	}
 }

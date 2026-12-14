@@ -1,10 +1,19 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { authToken, clearAuth } from '#lib/auth';
+	import { goto } from '$app/navigation';
+	import { authToken, clearAuth, getStoredToken } from '#lib/auth';
+	import { setIntake } from '#lib/intake';
 	import ThemeToggle from '#lib/components/ThemeToggle.svelte';
 	import Antigravity from '#lib/components/Antigravity.svelte';
 	import { theme } from '#lib/theme';
 	import TechText from '#lib/components/TechText.svelte';
+	import CardSwap from '#lib/components/CardSwap.svelte';
+
+	const swapItems = [
+		{ title: 'Master new topics', image: '/figma/landing-bulb.svg' },
+		{ title: 'Study your syllabus', image: '/figma/landing-book.svg' },
+		{ title: 'Quick concept check', image: '/figma/landing-quiz.svg' }
+	];
 
 	const starters = [
 		{
@@ -35,16 +44,20 @@
 	let promptGatePassed = $state(false); // true once we've shown/triggered gate for current long prompt
 
 	onMount(() => {
+		// Signed-in learners belong in the app, not on the marketing page.
+		if (getStoredToken()) {
+			goto('/dashboard', { replaceState: true });
+			return;
+		}
 		const unsub = authToken.subscribe((v) => {
 			loggedIn = !!v;
-			if (loggedIn) showAuthModal = false;
+			if (loggedIn) {
+				showAuthModal = false;
+				goto('/dashboard', { replaceState: true });
+			}
 		});
 		return unsub;
 	});
-
-	function openAuthModal() {
-		if (!loggedIn) showAuthModal = true;
-	}
 
 	function closeAuthModal() {
 		showAuthModal = false;
@@ -79,6 +92,23 @@
 			return;
 		}
 		fileInput?.click();
+	}
+
+	function handleSubmit() {
+		if (!loggedIn) {
+			showAuthModal = true;
+			return;
+		}
+		if (!prompt.trim() && files.length === 0) {
+			showAuthModal = false;
+			fileInput?.click();
+			return;
+		}
+		setIntake({ prompt: prompt.trim(), files });
+		prompt = '';
+		files = [];
+		promptGatePassed = false;
+		goto('/new');
 	}
 
 	function handleFilesChange(event: Event) {
@@ -264,7 +294,7 @@
 							data-node-id="34:34"
 							aria-label="Submit prompt"
 							title={loggedIn ? 'Submit prompt' : 'Sign in to start learning'}
-							onclick={openAuthModal}
+							onclick={handleSubmit}
 						>
 							<img src="/figma/landing-arrow-up.svg" alt="" width="22" height="22" />
 						</button>
@@ -443,13 +473,12 @@
 
 	/* Hero */
 	.hero {
-		flex: 1 0 0;
-		min-height: 0;
+		flex: 1 0 auto;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		justify-content: center;
-		padding: 24px 24px 142px;
+		padding: 24px 24px 64px;
 		position: relative;
 		width: 100%;
 	}
@@ -548,6 +577,18 @@
 		color: var(--hero-muted);
 		text-align: center;
 		max-width: 760px;
+	}
+
+	/* CardSwap showcase */
+	.swap-section {
+		height: 290px;
+		width: 100%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.swap-section :global(.group\/swap) {
+		outline: none;
 	}
 
 	/* Search block */
@@ -892,6 +933,7 @@
 @media (max-width: 900px) {
 		.headline-tech { height: 96px; }
 		.headline { font-size: 30px; line-height: 38px; }
+		.swap-section { height: 240px; }
 		.hero {
 			padding-bottom: 80px;
 		}

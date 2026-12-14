@@ -224,7 +224,7 @@ export async function listStudyMaterials(): Promise<StudyMaterial[]> {
 
 export async function deleteStudyMaterial(id: string): Promise<boolean> {
 	const data = await graphqlRequest<{ deleteStudyMaterial: boolean }>(
-		`mutation($id: ID!) { deleteStudyMaterial(id: $id) }`,
+		`mutation($id: String!) { deleteStudyMaterial(id: $id) }`,
 		{ id }
 	);
 	return data.deleteStudyMaterial;
@@ -287,7 +287,7 @@ export async function submitQuizAttempt(
 	answers: number[]
 ): Promise<QuizAttempt> {
 	const data = await graphqlRequest<{ submitQuizAttempt: QuizAttempt }>(
-		`mutation($jobId: ID!, $lessonOrder: Int!, $setNumber: Int!, $answers: [Int!]!) {
+		`mutation($jobId: String!, $lessonOrder: Int!, $setNumber: Int!, $answers: [Int!]!) {
 			submitQuizAttempt(
 				jobId: $jobId
 				lessonOrder: $lessonOrder
@@ -309,7 +309,7 @@ export async function updateLessonProgress(
 ): Promise<LessonProgress> {
 	const data = await graphqlRequest<{ updateLessonProgress: LessonProgress }>(
 		`mutation(
-			$jobId: ID!
+			$jobId: String!
 			$lessonOrder: Int!
 			$status: LessonStatus!
 			$timeSpentSeconds: Int!

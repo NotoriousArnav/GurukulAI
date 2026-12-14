@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     max_chars_per_material: int = 100_000
     max_total_material_chars: int = 150_000
 
+    # Lesson illustrations (Wikimedia Commons, mirrored to object storage)
+    images_enabled: bool = True
+    images_max_per_lesson: int = 4
+    images_search_limit: int = 8
+    images_thumb_width: int = 1024
+    images_min_width: int = 480
+    images_timeout_seconds: float = 20.0
+    image_max_bytes: int = 8 * 1024 * 1024
+    images_user_agent: Optional[str] = None
+
     # Provider keys (used now/later by planner or other service flows)
     groq_api_key: Optional[str] = None
     google_api_key: Optional[str] = None

@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { graphqlRequest, LOGIN_MUTATION, type LoginMutationResult } from '#lib/graphql';
-	import { setAuth } from '#lib/auth';
+	import { getStoredToken, setAuth } from '#lib/auth';
 	import ThemeToggle from '#lib/components/ThemeToggle.svelte';
 	import Antigravity from '#lib/components/Antigravity.svelte';
 	import { theme } from '#lib/theme';
@@ -28,13 +29,19 @@
 				is_active: payload.user.isActive,
 				is_superuser: payload.user.isSuperuser
 			});
-			await goto('/');
+			await goto('/dashboard');
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Unable to sign in. Please try again.';
 		} finally {
 			loading = false;
 		}
 	}
+
+	onMount(() => {
+		if (getStoredToken()) {
+			goto('/dashboard', { replaceState: true });
+		}
+	});
 </script>
 
 <svelte:head>

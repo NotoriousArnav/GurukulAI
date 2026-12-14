@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.s3 import download_bytes, upload_bytes
 from app.services.extract import extract_material
+from app.services.images import source_lesson_images
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +85,43 @@ def _get_llm():
     return None
 
 
+def _escape_latex_backslashes(text: str) -> str:
+    r"""Turn single LaTeX backslashes inside JSON strings into `\\`.
+
+    Models routinely emit `"$\frac{1}{2}$"` as `"$\frac{1}{2}$"` in raw JSON,
+    where `\f` becomes a form feed or `\c` makes the document invalid. Escaping
+    every backslash that is not a structural JSON escape keeps formulas intact.
+    """
+    out: list[str] = []
+    in_string = False
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char == '"':
+            in_string = not in_string
+            out.append(char)
+            index += 1
+            continue
+        if char != "\\" or not in_string:
+            out.append(char)
+            index += 1
+            continue
+        nxt = text[index + 1] if index + 1 < length else ""
+        if nxt in ('"', "\\", "/"):
+            out.append(char)
+            out.append(nxt)
+            index += 2
+            continue
+        if nxt == "u" and re.fullmatch(r"[0-9a-fA-F]{4}", text[index + 2 : index + 6] or ""):
+            out.append(char)
+            index += 1
+            continue
+        out.append("\\\\")
+        index += 1
+    return "".join(out)
+
+
 def _safe_json(text: str) -> Any:
     text = text.strip()
     if text.startswith("```"):
@@ -91,7 +130,9 @@ def _safe_json(text: str) -> Any:
         lines = text.splitlines()
         if lines and lines[0].lower() in ("json", ""):
             text = "\n".join(lines[1:])
-    return json.loads(text)
+    # Always normalise: `json.loads` would silently turn "\frac" into a form
+    # feed even when the document itself parses.
+    return json.loads(_escape_latex_backslashes(text))
 
 
 async def _llm_invoke_json(llm, system: str, human: str) -> Any:
@@ -296,6 +337,22 @@ class PlannerAgent:
                 f"Writing lesson {index} of {len(planned_lessons)}: {lesson.get('title')}",
             )
             markdown = await self._generate_lesson_markdown(lesson, syllabus, job, materials)
+
+            lesson_images: list[dict[str, Any]] = []
+            if self.settings.images_enabled and "img:" in markdown:
+                await progress(
+                    "generating_images",
+                    f"Finding illustrations for lesson {index} of {len(planned_lessons)}: {lesson.get('title')}",
+                )
+                try:
+                    markdown, lesson_images = source_lesson_images(
+                        markdown,
+                        job_id=job.id,
+                        lesson_order=order,
+                    )
+                except Exception as exc:
+                    logger.warning("Image sourcing failed for lesson %s: %s", order, exc)
+
             lesson_key = f"{prefix}/lessons/{slug}.md"
             lesson_file = upload_bytes(
                 key=lesson_key,
@@ -322,6 +379,7 @@ class PlannerAgent:
                 "markdown_filename": f"{slug}.md",
                 "markdown": markdown,
                 "markdown_s3": lesson_file,
+                "images": lesson_images,
                 "quiz_sets": quiz_sets,
                 "quiz_set_count": len(quiz_sets),
                 "questions_per_set": 30,
@@ -401,7 +459,12 @@ Prompt: {job.prompt}
 Options: {json.dumps(job.options_json, ensure_ascii=False)}
 Materials: {json.dumps(material_context, ensure_ascii=False)}
 
-Include: title, overview, objectives, explanation, examples, recap, practice questions."""
+Include: title, overview, objectives, explanation, examples, recap, practice questions.
+
+Formatting rules:
+- Write every mathematical expression in LaTeX. Inline math uses $...$ and display math uses $$...$$ on its own lines. Never write formulas as plain text.
+- Include 2 to 4 images only where a visual genuinely helps (diagrams, labelled figures, apparatus, graphs, maps). Emit each image on its own line as ![short description](img:precise image search query), placed directly after the paragraph that introduces it. Never invent image URLs.
+- Use ## and ### headings, short paragraphs, bullet lists and tables where they aid understanding."""
         try:
             prompt = ChatPromptTemplate.from_messages([("system", system), ("human", "{input}")])
             msg = await (prompt | self.llm).ainvoke({"input": human})
@@ -521,7 +584,9 @@ Materials: {json.dumps(material_context, ensure_ascii=False)}
 Previously generated questions to avoid repeating: {json.dumps(existing, ensure_ascii=False)}
 
 Return JSON: {{"questions":[{{"question": "...", "options": ["A","B","C","D"], "answer_index": 0, "explanation": "..."}}]}}
-answer_index is 0-based. Every question must have exactly four options."""
+answer_index is 0-based. Every question must have exactly four options.
+Write every mathematical expression in the question, options and explanation as inline LaTeX between $...$ (for example $v^2 = u^2 + 2as$). Keep each option short.
+Inside JSON strings write each LaTeX backslash twice so the JSON stays valid (for example $\\\\frac{1}{2}mv^2$)."""
             try:
                 data = await _llm_invoke_json(self.llm, system, human)
                 raw = data.get("questions", []) if isinstance(data, dict) else []

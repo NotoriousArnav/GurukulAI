@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
@@ -333,6 +334,43 @@ def _progress_type(data: dict) -> LessonProgress:
     )
 
 
+_IMAGE_KEY_RE = re.compile(r'!\[([^\]]*)\]\(\s*imagekey:([A-Za-z0-9_-]+)\s*((?:"[^"]*")?)\s*\)')
+LESSON_IMAGE_URL_TTL = 6 * 3600
+
+
+def _with_image_urls(markdown: str, images: list[dict]) -> str:
+    """Swap stable `imagekey:` refs for freshly signed object URLs.
+
+    Presigning happens on every read, so lessons never serve an expired link
+    even when a study plan was generated days ago.
+    """
+    if not markdown or "imagekey:" not in markdown:
+        return markdown
+    assets = {str(image.get("id")): image for image in images or [] if isinstance(image, dict)}
+    if not assets:
+        return markdown
+
+    bucket = ensure_bucket_exists()
+    client = get_s3_client()
+    signed: dict[str, str] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        asset = assets.get(match.group(2))
+        key = asset.get("key") if asset else None
+        if not key:
+            return ""
+        if key not in signed:
+            signed[key] = client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": bucket, "Key": key},
+                ExpiresIn=LESSON_IMAGE_URL_TTL,
+            )
+        title = f" {match.group(3).strip()}" if match.group(3).strip() else ""
+        return f"![{match.group(1)}]({signed[key]}{title})"
+
+    return _IMAGE_KEY_RE.sub(replace, markdown)
+
+
 def _lesson_type(
     lesson: dict,
     *,
@@ -364,7 +402,10 @@ def _lesson_type(
         summary=str(fields.get("summary") or ""),
         objectives=[str(objective) for objective in (fields.get("objectives") or [])],
         duration_minutes=int(fields.get("duration_minutes") or 10),
-        markdown=str(fields.get("markdown") or ""),
+        markdown=_with_image_urls(
+            str(fields.get("markdown") or ""),
+            lesson.get("images") or [],
+        ),
         quiz_sets=quiz_sets,
         progress=_progress_type(progress_data) if progress_data else None,
         best_score=best_scores.get(order),
