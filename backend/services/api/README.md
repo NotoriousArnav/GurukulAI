@@ -43,6 +43,16 @@ uv sync
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
+## Tests
+
+```bash
+uv sync --group dev
+uv run pytest
+```
+
+The suite does not need Postgres, MongoDB or RustFS: `tests/conftest.py` points
+the database at a throwaway SQLite file, so tests run anywhere (including CI).
+
 ## Auth header for GraphQL
 
 ```http
