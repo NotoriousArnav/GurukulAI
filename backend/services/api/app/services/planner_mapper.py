@@ -12,6 +12,7 @@ STAGE_PROGRESS: dict[str, int] = {
     "loading_materials": 12,
     "building_syllabus": 22,
     "generating_lesson": 45,
+    "generating_images": 62,
     "generating_quizzes": 78,
     "done": 100,
     "failed": 0,

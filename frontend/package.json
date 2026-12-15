@@ -19,9 +19,17 @@
 		"@sveltejs/adapter-auto": "^8.0.1",
 		"@sveltejs/kit": "^3.2.0",
 		"@sveltejs/vite-plugin-svelte": "^7.3.1",
+		"@tailwindcss/vite": "^4.3.5",
 		"svelte": "^5.57.3",
 		"svelte-check": "^4.7.8",
+		"tailwindcss": "^4.3.5",
 		"typescript": "^6.0.3",
 		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"@hugeicons/core-free-icons": "^4.5.0",
+		"@hugeicons/svelte": "^1.1.6",
+		"docx": "^9.16.2",
+		"katex": "^0.19.1"
 	}
 }

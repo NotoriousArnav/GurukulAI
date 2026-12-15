@@ -1,6 +1,8 @@
+import re
+from dataclasses import field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 from uuid import uuid4
 
 import strawberry
@@ -18,7 +20,7 @@ from app.db.mongo import get_mongo_db
 from app.db.s3 import ensure_bucket_exists, get_s3_client
 from app.models.user import User
 from app.schemas.user import UserRead
-from app.services import attempts, materials, planner_client, progress
+from app.services import attempts, doubts, materials, planner_client, progress
 from app.services.dashboard import dashboard_summary as build_dashboard_summary
 from app.services.planner_mapper import (
     job_options,
@@ -227,6 +229,31 @@ class LessonProgress:
 
 
 @strawberry.type
+class PodcastTurn:
+    speaker: str
+    text: str
+
+
+PODCAST_AUDIO_URL_TTL = 6 * 3600
+
+
+@strawberry.type
+class LessonPodcast:
+    job_id: str
+    lesson_order: int
+    status: str
+    stage: str
+    stage_detail: Optional[str] = None
+    audio_url: Optional[str] = None
+    mime_type: Optional[str] = None
+    duration_seconds: Optional[int] = None
+    eta_seconds: Optional[int] = None
+    transcript: list[PodcastTurn] = field(default_factory=list)
+    error: Optional[str] = None
+    updated_at: Optional[datetime] = None
+
+
+@strawberry.type
 class Lesson:
     order: int
     title: str
@@ -237,6 +264,7 @@ class Lesson:
     quiz_sets: list[QuizSet]
     progress: Optional[LessonProgress] = None
     best_score: Optional[int] = None
+    podcast: Optional[LessonPodcast] = None
 
 
 @strawberry.type
@@ -267,6 +295,22 @@ class QuizAttempt:
     total: int
     results: list[QuizQuestionResult]
     created_at: datetime
+
+
+@strawberry.type
+class DoubtMessage:
+    id: str
+    job_id: str
+    lesson_order: int
+    role: str
+    content: str
+    created_at: datetime
+
+
+@strawberry.type
+class DoubtExchange:
+    question: DoubtMessage
+    answer: DoubtMessage
 
 
 @strawberry.type
@@ -333,11 +377,49 @@ def _progress_type(data: dict) -> LessonProgress:
     )
 
 
+_IMAGE_KEY_RE = re.compile(r'!\[([^\]]*)\]\(\s*imagekey:([A-Za-z0-9_-]+)\s*((?:"[^"]*")?)\s*\)')
+LESSON_IMAGE_URL_TTL = 6 * 3600
+
+
+def _with_image_urls(markdown: str, images: list[dict]) -> str:
+    """Swap stable `imagekey:` refs for freshly signed object URLs.
+
+    Presigning happens on every read, so lessons never serve an expired link
+    even when a study plan was generated days ago.
+    """
+    if not markdown or "imagekey:" not in markdown:
+        return markdown
+    assets = {str(image.get("id")): image for image in images or [] if isinstance(image, dict)}
+    if not assets:
+        return markdown
+
+    bucket = ensure_bucket_exists()
+    client = get_s3_client()
+    signed: dict[str, str] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        asset = assets.get(match.group(2))
+        key = asset.get("key") if asset else None
+        if not key:
+            return ""
+        if key not in signed:
+            signed[key] = client.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": bucket, "Key": key},
+                ExpiresIn=LESSON_IMAGE_URL_TTL,
+            )
+        title = f" {match.group(3).strip()}" if match.group(3).strip() else ""
+        return f"![{match.group(1)}]({signed[key]}{title})"
+
+    return _IMAGE_KEY_RE.sub(replace, markdown)
+
+
 def _lesson_type(
     lesson: dict,
     *,
     progress_map: dict[int, dict],
     best_scores: dict[int, int],
+    podcast: Optional[LessonPodcast] = None,
 ) -> Lesson:
     fields = lesson_fields(lesson)
     order = int(fields.get("order") or 0)
@@ -364,10 +446,14 @@ def _lesson_type(
         summary=str(fields.get("summary") or ""),
         objectives=[str(objective) for objective in (fields.get("objectives") or [])],
         duration_minutes=int(fields.get("duration_minutes") or 10),
-        markdown=str(fields.get("markdown") or ""),
+        markdown=_with_image_urls(
+            str(fields.get("markdown") or ""),
+            lesson.get("images") or [],
+        ),
         quiz_sets=quiz_sets,
         progress=_progress_type(progress_data) if progress_data else None,
         best_score=best_scores.get(order),
+        podcast=podcast,
     )
 
 
@@ -390,6 +476,66 @@ def _attempt_type(doc: dict) -> QuizAttempt:
             for result in (doc.get("results") or [])
         ],
         created_at=doc.get("created_at") or datetime.now(timezone.utc),
+    )
+
+
+def _doubt_message_type(doc: dict) -> DoubtMessage:
+    return DoubtMessage(
+        id=str(doc.get("id") or ""),
+        job_id=str(doc.get("job_id") or ""),
+        lesson_order=int(doc.get("lesson_order") or 0),
+        role=str(doc.get("role") or "user"),
+        content=str(doc.get("content") or ""),
+        created_at=doc.get("created_at") or datetime.now(timezone.utc),
+    )
+
+
+def _parse_iso_datetime(value: Any) -> Optional[datetime]:
+    """Planner payloads carry datetimes as ISO strings over HTTP."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value:
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _podcast_type(row: dict) -> LessonPodcast:
+    audio_url = None
+    audio_key = str(row.get("audio_key") or "")
+    if audio_key:
+        bucket = ensure_bucket_exists()
+        client = get_s3_client()
+        audio_url = client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": audio_key},
+            ExpiresIn=PODCAST_AUDIO_URL_TTL,
+        )
+    transcript = [
+        PodcastTurn(
+            speaker=str(turn.get("speaker") or "Host"),
+            text=str(turn.get("text") or ""),
+        )
+        for turn in (row.get("script") or [])
+        if isinstance(turn, dict)
+    ]
+    return LessonPodcast(
+        job_id=str(row.get("job_id") or ""),
+        lesson_order=int(row.get("lesson_order") or 0),
+        # Planner statuses are lowercase; GraphQL JobStatus enums expose UPPERCASE names,
+        # so normalize here to keep the API surface consistent.
+        status=str(row.get("status") or "not_requested").upper(),
+        stage=str(row.get("stage") or "not_requested"),
+        stage_detail=row.get("stage_detail"),
+        audio_url=audio_url,
+        mime_type=row.get("mime_type"),
+        duration_seconds=row.get("duration_seconds"),
+        eta_seconds=row.get("eta_seconds"),
+        transcript=transcript,
+        error=row.get("error"),
+        updated_at=_parse_iso_datetime(row.get("updated_at")),
     )
 
 
@@ -467,12 +613,17 @@ class Query:
 
         progress_map = await progress.progress_for_job(user.id, id)
         best_scores = await attempts.best_scores(user.id, id)
+        podcast_map = {
+            int(row.get("lesson_order") or 0): _podcast_type(row)
+            for row in await planner_client.list_podcasts(_authorization(info), id)
+        }
         syllabus = syllabus_fields(job)
         lessons = [
             _lesson_type(
                 lesson,
                 progress_map=progress_map,
                 best_scores=best_scores,
+                podcast=podcast_map.get(int(lesson_fields(lesson).get("order") or 0)),
             )
             for lesson in result_lessons(job)
         ]
@@ -519,6 +670,23 @@ class Query:
             limit=max(1, min(limit, 100)),
         )
         return [_attempt_type(doc) for doc in docs]
+
+    @strawberry.field
+    async def doubt_messages(
+        self,
+        info: Info,
+        job_id: str,
+        lesson_order: int,
+        limit: int = 60,
+    ) -> list[DoubtMessage]:
+        user = await _current_user(info)
+        docs = await doubts.list_messages(
+            user.id,
+            job_id=job_id,
+            lesson_order=lesson_order,
+            limit=max(1, min(limit, 200)),
+        )
+        return [_doubt_message_type(doc) for doc in docs]
 
     @strawberry.field
     async def dashboard_summary(self, info: Info) -> DashboardSummary:
@@ -739,6 +907,72 @@ class Mutation:
             graded=graded,
         )
         return _attempt_type(doc)
+
+    @strawberry.mutation
+    async def ask_doubt(
+        self,
+        info: Info,
+        job_id: str,
+        lesson_order: int,
+        question: str,
+    ) -> DoubtExchange:
+        user = await _current_user(info)
+        question = (question or "").strip()[:1000]
+        if not question:
+            raise Exception("Question must not be empty")
+
+        job = await planner_client.get_job(_authorization(info), job_id)
+        if job is None:
+            raise Exception("Study plan not found")
+
+        recent = await doubts.list_messages(
+            user.id,
+            job_id=job_id,
+            lesson_order=lesson_order,
+            limit=12,
+        )
+        history = [
+            {"role": str(doc.get("role") or "user"), "content": str(doc.get("content") or "")}
+            for doc in recent[-6:]
+        ]
+
+        payload = await planner_client.ask_doubt(
+            _authorization(info),
+            job_id=job_id,
+            lesson_order=lesson_order,
+            question=question,
+            history=history,
+        )
+        answer = str(payload.get("answer") or "").strip()
+        if not answer:
+            raise Exception("The tutor could not answer right now. Please try again.")
+
+        question_doc, answer_doc = await doubts.append_pair(
+            user.id,
+            job_id=job_id,
+            lesson_order=lesson_order,
+            question=question,
+            answer=answer,
+        )
+        return DoubtExchange(
+            question=_doubt_message_type(question_doc),
+            answer=_doubt_message_type(answer_doc),
+        )
+
+    @strawberry.mutation
+    async def generate_lesson_podcast(
+        self,
+        info: Info,
+        job_id: str,
+        lesson_order: int,
+    ) -> LessonPodcast:
+        user = await _current_user(info)
+        row = await planner_client.request_podcast(
+            _authorization(info),
+            job_id=job_id,
+            lesson_order=lesson_order,
+        )
+        return _podcast_type(row)
 
     @strawberry.mutation
     async def update_lesson_progress(

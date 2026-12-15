@@ -132,6 +132,7 @@
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby="logout-title"
+				tabindex="-1"
 				onclick={(event) => event.stopPropagation()}
 				onkeydown={(event) => event.key === 'Escape' && (showLogout = false)}
 			>

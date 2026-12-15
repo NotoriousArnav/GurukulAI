@@ -71,6 +71,26 @@ export type LessonProgress = {
 	updatedAt: string;
 };
 
+export type PodcastTurn = {
+	speaker: string;
+	text: string;
+};
+
+export type LessonPodcast = {
+	jobId: string;
+	lessonOrder: number;
+	status: 'NOT_REQUESTED' | 'QUEUED' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | string;
+	stage: string;
+	stageDetail?: string | null;
+	audioUrl?: string | null;
+	mimeType?: string | null;
+	durationSeconds?: number | null;
+	etaSeconds?: number | null;
+	transcript: PodcastTurn[];
+	error?: string | null;
+	updatedAt?: string | null;
+};
+
 export type Lesson = {
 	order: number;
 	title: string;
@@ -81,6 +101,7 @@ export type Lesson = {
 	quizSets: QuizSet[];
 	progress?: LessonProgress | null;
 	bestScore?: number | null;
+	podcast?: LessonPodcast | null;
 };
 
 export type PlannerJobDetail = {
@@ -224,7 +245,7 @@ export async function listStudyMaterials(): Promise<StudyMaterial[]> {
 
 export async function deleteStudyMaterial(id: string): Promise<boolean> {
 	const data = await graphqlRequest<{ deleteStudyMaterial: boolean }>(
-		`mutation($id: ID!) { deleteStudyMaterial(id: $id) }`,
+		`mutation($id: String!) { deleteStudyMaterial(id: $id) }`,
 		{ id }
 	);
 	return data.deleteStudyMaterial;
@@ -272,6 +293,20 @@ export async function getPlannerJob(id: string): Promise<PlannerJobDetail | null
 						questionCount
 						questions { id question options }
 					}
+					podcast {
+						jobId
+						lessonOrder
+						status
+						stage
+						stageDetail
+						audioUrl
+						mimeType
+						durationSeconds
+						etaSeconds
+						transcript { speaker text }
+						error
+						updatedAt
+					}
 				}
 			}
 		}`,
@@ -287,7 +322,7 @@ export async function submitQuizAttempt(
 	answers: number[]
 ): Promise<QuizAttempt> {
 	const data = await graphqlRequest<{ submitQuizAttempt: QuizAttempt }>(
-		`mutation($jobId: ID!, $lessonOrder: Int!, $setNumber: Int!, $answers: [Int!]!) {
+		`mutation($jobId: String!, $lessonOrder: Int!, $setNumber: Int!, $answers: [Int!]!) {
 			submitQuizAttempt(
 				jobId: $jobId
 				lessonOrder: $lessonOrder
@@ -300,6 +335,62 @@ export async function submitQuizAttempt(
 	return data.submitQuizAttempt;
 }
 
+export type DoubtMessage = {
+	id: string;
+	jobId: string;
+	lessonOrder: number;
+	role: 'user' | 'assistant';
+	content: string;
+	createdAt: string;
+};
+
+export type DoubtExchange = {
+	question: DoubtMessage;
+	answer: DoubtMessage;
+};
+
+const DOUBT_FIELDS = `
+	id
+	jobId
+	lessonOrder
+	role
+	content
+	createdAt
+`;
+
+export async function listDoubtMessages(
+	jobId: string,
+	lessonOrder: number,
+	limit = 60
+): Promise<DoubtMessage[]> {
+	const data = await graphqlRequest<{ doubtMessages: DoubtMessage[] }>(
+		`query($jobId: String!, $lessonOrder: Int!, $limit: Int) {
+			doubtMessages(jobId: $jobId, lessonOrder: $lessonOrder, limit: $limit) {
+				${DOUBT_FIELDS}
+			}
+		}`,
+		{ jobId, lessonOrder, limit }
+	);
+	return data.doubtMessages;
+}
+
+export async function askDoubt(
+	jobId: string,
+	lessonOrder: number,
+	question: string
+): Promise<DoubtExchange> {
+	const data = await graphqlRequest<{ askDoubt: DoubtExchange }>(
+		`mutation($jobId: String!, $lessonOrder: Int!, $question: String!) {
+			askDoubt(jobId: $jobId, lessonOrder: $lessonOrder, question: $question) {
+				question { ${DOUBT_FIELDS} }
+				answer { ${DOUBT_FIELDS} }
+			}
+		}`,
+		{ jobId, lessonOrder, question }
+	);
+	return data.askDoubt;
+}
+
 export async function updateLessonProgress(
 	jobId: string,
 	lessonOrder: number,
@@ -309,7 +400,7 @@ export async function updateLessonProgress(
 ): Promise<LessonProgress> {
 	const data = await graphqlRequest<{ updateLessonProgress: LessonProgress }>(
 		`mutation(
-			$jobId: ID!
+			$jobId: String!
 			$lessonOrder: Int!
 			$status: LessonStatus!
 			$timeSpentSeconds: Int!
@@ -328,6 +419,32 @@ export async function updateLessonProgress(
 		{ jobId, lessonOrder, status, timeSpentSeconds, positionSeconds }
 	);
 	return data.updateLessonProgress;
+}
+
+export async function generateLessonPodcast(
+	jobId: string,
+	lessonOrder: number
+): Promise<LessonPodcast> {
+	const data = await graphqlRequest<{ generateLessonPodcast: LessonPodcast }>(
+		`mutation($jobId: String!, $lessonOrder: Int!) {
+			generateLessonPodcast(jobId: $jobId, lessonOrder: $lessonOrder) {
+				jobId
+				lessonOrder
+				status
+				stage
+				stageDetail
+				audioUrl
+				mimeType
+				durationSeconds
+				etaSeconds
+				transcript { speaker text }
+				error
+				updatedAt
+			}
+		}`,
+		{ jobId, lessonOrder }
+	);
+	return data.generateLessonPodcast;
 }
 
 export async function listQuizAttempts(jobId?: string): Promise<QuizAttempt[]> {

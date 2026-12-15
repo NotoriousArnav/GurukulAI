@@ -46,9 +46,30 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.4
     quiz_sets_per_lesson: int = 3  # 3-5 recommended
     quiz_questions_per_call: int = 10  # generate each 30-question set in small chunks
-    max_materials_per_job: int = 3
+    max_materials_per_job: int = 25
     max_chars_per_material: int = 100_000
-    max_total_material_chars: int = 150_000
+    max_total_material_chars: int = 400_000
+
+    # Lesson illustrations (Wikimedia Commons, mirrored to object storage)
+    images_enabled: bool = True
+    images_max_per_lesson: int = 4
+    images_search_limit: int = 8
+    images_thumb_width: int = 1024
+    images_min_width: int = 480
+    images_timeout_seconds: float = 20.0
+    image_max_bytes: int = 8 * 1024 * 1024
+    images_user_agent: Optional[str] = None
+
+    # Lesson podcasts (Gemini multi-speaker TTS, on-demand per lesson)
+    podcast_enabled: bool = True
+    podcast_tts_model: str = "gemini-2.5-flash-preview-tts"
+    podcast_voice_a: str = "Puck"
+    podcast_voice_b: str = "Kore"
+    podcast_script_min_turns: int = 8
+    podcast_script_max_turns: int = 24
+    podcast_context_max_chars: int = 12_000
+    podcast_tts_timeout_seconds: float = 240.0
+    podcast_audio_kbps: int = 64
 
     # Provider keys (used now/later by planner or other service flows)
     groq_api_key: Optional[str] = None

@@ -23,9 +23,13 @@ Receives a study prompt + uploaded study material references and processes them 
 ## Run (uv)
 
 ```bash
-cd backend/services/planner
-cp .env.example .env
-uv sync
+# From the repo root
+cp .env.example .env   # once; fill in your API keys
+./start.sh             # starts api + planner + frontend together
+
+# Or run this service alone:
+set -a; source .env; set +a            # from the repo root
+cd backend/services/planner && uv sync
 uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8001
 ```
 

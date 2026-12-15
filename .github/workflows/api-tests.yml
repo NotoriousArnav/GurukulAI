@@ -1,0 +1,32 @@
+name: API tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Tests do not need Postgres, MongoDB or RustFS: conftest.py points the
+# database at a throwaway SQLite file, so no service containers are required.
+jobs:
+  pytest:
+    name: pytest (backend/services/api)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/services/api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Run tests
+        run: uv run pytest --cov=app --cov-report=term-missing

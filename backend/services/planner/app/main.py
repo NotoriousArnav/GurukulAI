@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.auth import get_current_user
 
-from app.api.routes import health, jobs
+from app.api.routes import doubts, health, jobs, podcasts
 from app.core.config import get_settings
 from app.db import Base, engine
 from app.worker import worker_loop
@@ -46,6 +46,8 @@ app.add_middleware(
 auth_deps = [Depends(get_current_user)]
 app.include_router(health.router, prefix=settings.api_prefix)  # unauthenticated for probes
 app.include_router(jobs.router, prefix=settings.api_prefix, dependencies=auth_deps)
+app.include_router(doubts.router, prefix=settings.api_prefix, dependencies=auth_deps)
+app.include_router(podcasts.router, prefix=settings.api_prefix, dependencies=auth_deps)
 
 
 @app.get("/")

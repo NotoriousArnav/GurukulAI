@@ -73,3 +73,38 @@ class PlanJobRead(BaseModel):
 class JobAcceptedResponse(BaseModel):
     job_id: UUID
     status: str
+
+
+class DoubtHistoryTurn(BaseModel):
+    role: Literal["user", "assistant"] = "user"
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class DoubtAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    history: list[DoubtHistoryTurn] = Field(default_factory=list)
+
+
+class DoubtAnswerResponse(BaseModel):
+    question: str
+    answer: str
+    teacher: str
+
+
+class PodcastStatusResponse(BaseModel):
+    job_id: UUID
+    lesson_order: int
+    status: str
+    stage: str
+    stage_detail: str | None = None
+    script: list[dict[str, Any]] | None = None
+    audio_key: str | None = None
+    mime_type: str | None = None
+    duration_seconds: int | None = None
+    eta_seconds: int | None = None
+    voice_a: str | None = None
+    voice_b: str | None = None
+    error: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    finished_at: datetime | None = None
