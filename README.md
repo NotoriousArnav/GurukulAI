@@ -30,15 +30,16 @@ This workspace already had local containers available:
 - MongoDB: `localhost:27017` (container `mongodb`)
 - RustFS (S3): `localhost:9000` (container `mushak-rustfs`)
 
-### Setup (uv)
+### Quick start (one command)
 
 ```bash
-cd backend/services/api
-cp .env.example .env
-uv sync
-# edit .env with real credentials/bucket values if needed
-uv run uvicorn app.main:app --reload --port 8000
+cp .env.example .env   # once, at the repo root; fill in your API keys
+./start.sh             # api :8000 + planner :8001 + frontend :5173
 ```
+
+- Partial startups: `./start.sh --backend-only`, `--frontend-only`, `--no-install` (or `SKIP_INSTALL=1`).
+- All configuration lives in the root `.env` (see `.env.example`) and is exported automatically.
+- Running a service without the script: first `set -a; source .env; set +a` from the repo root.
 
 API docs: http://localhost:8000/docs
 
@@ -59,4 +60,4 @@ curl -X POST http://localhost:8000/api/auth/login \
 ## Notes
 
 - This is a local/dev monorepo boilerplate (no Vercel deployment config).
-- Secrets must go in `.env` files (not committed). See `.env.example`.
+- Secrets go in the root `.env` (not committed). See `.env.example`.

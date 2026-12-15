@@ -23,15 +23,17 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
 
     # Postgres
+    # Defaults mirror the local containers and the root .env so a bare
+    # `uv run uvicorn ...` also works; real deployments override via env.
     postgres_host: str = "localhost"
     postgres_port: int = 5432
     postgres_db: str = "gurukulai"
-    postgres_user: str = "postgres"
-    postgres_password: str = "postgres"
+    postgres_user: str = "mushak"
+    postgres_password: str = "mushak_dev_password"
     database_url: str | None = None
 
     # MongoDB
-    mongo_uri: str = "mongodb://localhost:27017"
+    mongo_uri: str = "mongodb://admin:admin@localhost:27017/?authSource=admin"
     mongo_db: str = "gurukulai"
 
     # Planner service
@@ -42,8 +44,8 @@ class Settings(BaseSettings):
     # S3 / RustFS
     s3_endpoint_url: str = "http://localhost:9000"
     s3_region: str = "us-east-1"
-    s3_access_key_id: str = ""
-    s3_secret_access_key: str = ""
+    s3_access_key_id: str = "admin"
+    s3_secret_access_key: str = "admin"
     s3_bucket_name: str = "gurukulai"
     s3_use_ssl: bool = False
 
